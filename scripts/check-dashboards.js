@@ -3659,12 +3659,28 @@ async function visitAudioOverride(browser, base, problems) {
     // A TV with no forwarding helper has no forwarding section.
     const offered = state.override;
     state.override = { ...offered, offered: false };
+    let sonosReads = 0;
+    await page.route('**/api/audio/sonos', route => {
+      if (route.request().method() !== 'GET') problems.push('Web audio: opening Sonos changed a setting');
+      sonosReads++;
+      return route.fulfill({ json: {ok: true, writable: false, id: 'paired', device: {
+        model: 'Sonos Arc Ultra', source: 'tv', format: 'Multichannel PCM 5.1',
+        modes: {night: false, speech: null, loudness: true}
+      }} });
+    });
     const diagnosticsStarted = new Promise(resolve => { readHeld = resolve; });
     holdRead = true;
     await page.goto(base + '/?tab=audio');
     await diagnosticsStarted;
     await page.locator('#audio-settings [data-lgs]').first().waitFor();
     if (await page.locator('#audio-now').isVisible()) problems.push('Web audio: receiver readings showed before the response');
+    if (sonosReads) problems.push('Web audio: a collapsed Sonos card read the speaker');
+    await page.locator('#audio-sonos > summary').click();
+    await page.locator('#audio-sonos-format').filter({hasText:'Multichannel PCM 5.1'}).waitFor();
+    if (await page.locator('#audio-sonos-speech').isVisible() ||
+        await page.locator('#audio-sonos-night').isEnabled())
+      problems.push('Web audio: read-only Arc Ultra exposed an unsupported or writable control');
+    await page.locator('#audio-sonos > summary').click();
     await releaseRead();
     await page.waitForFunction(() => audioState);
     if (!await page.locator('#audio-forwarding').evaluate(el => el.hidden)) problems.push('Web audio: a TV with no forwarding helper shows the override');

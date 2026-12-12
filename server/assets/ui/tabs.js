@@ -47,7 +47,7 @@ const TAB_SCRIPTS = {
   oledcare: 'oled',
   game: 'game',
   picture: 'picture',
-  audio: 'audio',
+  audio: 'audio sonos',
   screensaver: 'ha-picker home community screensavers',
   privacy: 'privacy',
   advanced: 'history screentime servicemenu',
@@ -186,6 +186,7 @@ async function showTab(name) {
   if (name === 'audio') loadAudio();
   else if (typeof audioPolling === 'function') audioPolling(false);
   soundbarViewChanged();
+  if (typeof sonosViewChanged === 'function') sonosViewChanged();
   if (name === 'picture') loadPicture();
   if (typeof picturePolling === 'function') picturePolling(name === 'picture');
   if (typeof gamePolling === 'function') gamePolling(name === 'game');
