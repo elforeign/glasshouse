@@ -1,0 +1,239 @@
+diff --git a/server/assets/ui/apps.js b/server/assets/ui/apps.js
+--- a/server/assets/ui/apps.js
++++ b/server/assets/ui/apps.js
+@@ -9,6 +9,7 @@
+ const tilePending = {};
+ let appsLoading = false;
+ let appsAgain = false;
++let appsAgainPicker = null;
+ let appsSubView = 'installed';
+ 
+ function setAppsSubView(view) {
+@@ -86,8 +87,12 @@
+   }
+ }
+ 
+-async function loadApps() {
+-  if (appsLoading) { appsAgain = true; return; }
++async function loadApps(savedPicker) {
++  if (appsLoading) {
++    appsAgain = true;
++    if (savedPicker) appsAgainPicker = savedPicker;
++    return;
++  }
+   appsLoading = true;
+   try {
+     const r = await fetch(api('/api/apps'), { cache: 'no-store' });
+@@ -95,14 +100,19 @@
+     const d = await r.json();
+     if (d && d.ok) {
+       appsData = d;
+-      renderAppsPanel();
++      renderAppsPanel(savedPicker);
+     }
+   } catch (e) {
+     console.error('loadApps failed:', e);
+   } finally {
+     appsLoading = false;
+   }
+-  if (appsAgain) { appsAgain = false; loadApps(); }
++  if (appsAgain) {
++    const picker = appsAgainPicker;
++    appsAgain = false;
++    appsAgainPicker = null;
++    loadApps(picker);
++  }
+ }
+ 
+ // The address without its scheme, as a reminder of which page a tile opens.
+@@ -355,7 +365,7 @@
+ 
+ /* Not renderApps: that one draws the launcher grid in the control tab, and a
+    second declaration of the same name in this scope silently replaces it. */
+-function renderAppsPanel() {
++function renderAppsPanel(savedPicker) {
+   if (!appsData) return;
+   const d = appsData;
+   renderPushedApps(d);
+@@ -369,7 +379,7 @@
+   renderBackgroundServices(d);
+   renderAppDns(d);
+   updateAppsOverview();
+-  renderRemoteKeys(d);
++  renderRemoteKeys(d, savedPicker);
+   showRemoteTab();
+ }
+ 
+@@ -645,7 +655,7 @@
+   return t('apps.remoteKeys.keyLabel', '{key} key', { key: name }) + ', ' + t('apps.remoteKeys.press', 'Press');
+ }
+ 
+-function renderRemoteKeys(d) {
++function renderRemoteKeys(d, savedPicker) {
+   const disc = q('disc-remotekeys');
+   const list = q('apps-rk-list');
+   const rk = d.remoteKeys;
+@@ -678,8 +688,8 @@
+     renderInputs();
+     if (typeof renderSettingsBar === 'function') renderSettingsBar();
+   }
+-  // Left alone while a choice is being made in it.
+-  if (!list || (rkOpen && list.contains(document.activeElement))) {
++  // A delayed save must not replace a different picker, even if the same key reopened.
++  if (!list || (rkOpen && (!savedPicker || !list.contains(savedPicker)))) {
+     if (list && rkOpen) rkDirty = true;
+     return;
+   }
+@@ -797,7 +807,11 @@
+   if (rkOpen) {
+     const tile = list.querySelector(`.rk-key[data-key="${CSS.escape(rkOpen)}"]`);
+     rkOpen = null;
+-    if (tile) toggleRemoteKey(tile);
++    if (tile) {
++      const group = tile.closest('details');
++      if (group) group.open = true;
++      toggleRemoteKey(tile);
++    }
+   }
+ }
+ 
+@@ -1023,7 +1037,9 @@
+   const body = held ? (v === QA_LG ? { key: Number(held[1]), lg: true } : { key: Number(held[1]), id: v })
+     : own ? (v === 'lg' ? { key: own[1], action: v, hold: true } : { key: own[1], action: 'open', id: v, hold: true })
+     : v === 'lg' || v === 'nothing' ? { key, action: v } : { key, action: 'open', id: v };
+-  document.querySelectorAll('#apps-rk-list .rk-pick .rk-opt').forEach(b => { b.disabled = true; });
++  const picker = btn.closest('.rk-pick');
++  const choices = picker.querySelectorAll('.rk-opt:enabled');
++  choices.forEach(b => { b.disabled = true; });
+   btn.classList.add('busy');
+   let error = null;
+   try {
+@@ -1038,25 +1054,21 @@
+     error = e.message;
+   }
+   const rk = appsData && !held ? await fetchRemoteKeys() : null;
+-  if (rkOpen === key) {
+-    // Skip flushing the pre-change appsData when fresh keys are about to render.
+-    if (rk && appsData) rkDirty = false;
+-    closeRemoteKeyPicker(false, !(rk && appsData));
+-  }
+   if (error) alert(t('apps.remoteKeys.failed', 'Could not change it: {error}', { error }));
+   // The Home Assistant tab's Voice switch follows a key set to it, or set away from it, here.
+   if (!held && typeof loadHaVoice === 'function') loadHaVoice();
+   if (rk && appsData) {
+     appsData.remoteKeys = rk.supported ? rk : null;
+-    renderRemoteKeys(appsData);
++    renderRemoteKeys(appsData, picker);
+     showRemoteTab();
+-    if (!rkOpen) {
+-      const list = q('apps-rk-list');
+-      const fresh = list && list.querySelector(`.rk-key[data-key="${CSS.escape(key)}"]`);
+-      if (fresh) fresh.focus();
+-    }
+   } else {
+-    await loadApps();
++    // A number's Quick Access assignment is read back with Apps.
++    await loadApps(picker);
++  }
++  if (picker.isConnected) {
++    choices.forEach(b => { b.disabled = false; });
++    btn.classList.remove('busy');
++    if (document.activeElement === document.body) btn.focus({ preventScroll: true });
+   }
+ }
+ 
+diff --git a/scripts/check-dashboards.js b/scripts/check-dashboards.js
+--- a/scripts/check-dashboards.js
++++ b/scripts/check-dashboards.js
+@@ -6964,6 +6964,8 @@
+   const choicesNow = () => [
+     { id: 'action:brightnessUp', title: 'Brightness up', kind: 'action' }
+   ];
++  let releaseWrite;
++  const holdWrite = new Promise(resolve => { releaseWrite = resolve; });
+   const remoteKeysPayload = () => ({
+     ok: true, supported: true, keys: keysNow(), choices: choicesNow(),
+     brightnessStep: state.step, brightnessBar: state.bar, brightnessBarStyle: state.style
+@@ -6984,6 +6986,7 @@
+       if (route.request().method() !== 'POST') return route.fulfill({ json: remoteKeysPayload() });
+       const set = route.request().postDataJSON();
+       writes.push(set);
++      if (set.key === 'red' && writes.filter(w => w.key === 'red').length === 2) await holdWrite;
+       if (set.key === 'red') state.brightnessKey = set.action === 'open' && set.id === 'action:brightnessUp';
+       if (set.brightnessBarStyle !== undefined) state.style = set.brightnessBarStyle;
+       if (set.brightnessStep !== undefined) state.step = set.brightnessStep;
+@@ -7008,6 +7011,23 @@
+     if (!await page.locator('#apps-rk-list .rk-key[data-key="red"] .rk-does', { hasText: 'Brightness up' }).isVisible()) {
+       fail('setting a key did not refresh its tile without a reload');
+     }
++
++    if (!await page.locator('#apps-rk-list .rk-pick [data-value="action:brightnessUp"][aria-pressed="true"]:enabled').isVisible()) {
++      fail('saving a remote action did not keep its picker open with the saved choice selected');
++    }
++    await page.keyboard.press('Escape');
++    if (await page.locator('#apps-rk-list .rk-pick').count()) fail('Escape did not close the picker after saving');
++
++    // Finish a save after the owner has already opened another key.
++    await page.locator('#apps-rk-list .rk-key[data-key="red"]').click();
++    const saving = page.evaluate(() => chooseRemoteKey(document.querySelector('#apps-rk-list .rk-pick .rk-opt.on')));
++    await page.locator('#apps-rk-list .rk-pick .busy').waitFor();
++    await page.locator('#apps-rk-list .rk-key[data-key="green"]').click();
++    const newer = await page.locator('#apps-rk-list .rk-pick').elementHandle();
++    releaseWrite();
++    await saving;
++    if (!await newer.evaluate(n => n.isConnected)) fail('a late save replaced the newer picker');
++    await page.keyboard.press('Escape');
+ 
+     // A deferred redraw while another key's picker is open flushes when the picker closes.
+     await page.locator('#apps-rk-list .rk-key[data-key="green"]').click();
+@@ -7125,7 +7145,7 @@
+         const apps = await (await route.fetch()).json();
+         apps.writable = true;
+         apps.quickAccess = { ok: true, supported: true, choices: [{ id: 'netflix', kind: 'app', title: 'Netflix' }, { id: 'com.webos.app.hdmi1', kind: 'input', title: 'PC' }],
+-          keys: [{ key: 1, title: 'Netflix', id: state.reset ? '' : 'netflix', installed: true, changed: !state.reset }] };
++          keys: [{ key: 1, title: state.input ? 'PC' : 'Netflix', id: state.reset ? '' : state.input || 'netflix', installed: true, changed: !state.reset }] };
+         apps.remoteKeys = payload();
+         await route.fulfill({ json: apps });
+       } catch (e) { /* closed */ }
+@@ -7179,6 +7199,7 @@
+     await page.route('**/api/quickaccess', async route => {
+       const body = route.request().postDataJSON();
+       holdWrites.push(body);
++      state.input = body.id;
+       if (body.reset) state.reset = true;
+       await route.fulfill({ json: { ok: true } });
+     });
+@@ -7192,7 +7213,8 @@
+     if (!await pick.locator('.rk-no-match').isVisible()) fail('a search with no match does not say so');
+     await pick.locator('.rk-find').fill('');
+     await pick.locator('.rk-opt[data-value="com.webos.app.hdmi1"]').click();
+-    await pick.waitFor({ state: 'detached' });
++    await pick.locator('.rk-opt[data-value="com.webos.app.hdmi1"][aria-pressed="true"]:enabled').waitFor();
++    await pick.locator('.rk-close').click();
+     if (JSON.stringify(holdWrites) !== JSON.stringify([{ key: 1, id: 'com.webos.app.hdmi1' }])) fail('choosing an input for a hold did not save it');
+     page.on('dialog', d => d.accept());
+     await page.locator('#btn_remote_reset').click();
+diff --git a/docs/dashboard/remote.md b/docs/dashboard/remote.md
+--- a/docs/dashboard/remote.md
++++ b/docs/dashboard/remote.md
+@@ -11,7 +11,7 @@
+ 
+ ![Remote keys: the number keys with a press and a hold for each, then the channel keys, voice assistant buttons, menu keys, streaming buttons and color keys, each showing what it does](../screenshots/apps-remote-keys.png)
+ 
+-Each button is a box showing what it does now, with a row for a **Press** and one for a **Hold**, grouped and in order from the top of the remote: **Number keys**, **Channel keys**, **Voice assistant buttons**, **Menu keys**, **Streaming buttons**, **Color keys** and **Other keys**. Choose a row to see its choices underneath, and type in the search box to find one. A change applies straight away, on every screen, and lasts across restarts.
++Each button is a box showing what it does now, with a row for a **Press** and one for a **Hold**, grouped and in order from the top of the remote: **Number keys**, **Channel keys**, **Voice assistant buttons**, **Menu keys**, **Streaming buttons**, **Color keys** and **Other keys**. Choose a row to see its choices underneath, and type in the search box to find one. After saving, the choices stay open with the saved one highlighted. Select **Close** or press **Escape** to dismiss them. A change applies straight away, on every screen, and lasts across restarts.
+ 
+ Home, Back, volume, mute and power cannot be changed.
+ 
+diff --git a/docs/development/testing.md b/docs/development/testing.md
+--- a/docs/development/testing.md
++++ b/docs/development/testing.md
+@@ -1162,7 +1162,7 @@
+ 
+ `test-quickaccess-restore.js` checks that what LG had on a Quick Access key is kept the first time it is changed and only then, that As LG has it puts it back, Quick Help on 9 among them, that restoring puts back every key changed, the owner's own choices included, and that a key changed before anything was kept gets LG's default.
+ 
+-`test-remotekeys-ui.js` checks the Remote tab's number pad (a press and a hold for each number, Quick Access's hold gone once the press is set, a hold of its own in its place where the TV allows one, and which numbers show for a remote without them) and the Audio tab's volume rows. The Remote folding dashboard check sets a hold through the picker's search and resets every button.
++`test-remotekeys-ui.js` checks the Remote tab's number pad (a press and a hold for each number, Quick Access's hold gone once the press is set, a hold of its own in its place where the TV allows one, and which numbers show for a remote without them) and the Audio tab's volume rows. The Remote folding dashboard check sets a hold through the picker's search and resets every button. The browser checks keep the saved press and Quick Access choices highlighted, close the picker with Escape and leave a newer picker alone after a delayed save.
+ 
+ `test-remote-availability.js` checks the lightweight Remote availability route: Quick Access needs one settings read, remote keys are checked only as a fallback, and neither path collects the Apps catalogue or writes settings.
+ 

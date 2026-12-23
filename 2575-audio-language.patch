@@ -1,0 +1,80 @@
+diff --git a/server/lib/iptv-tsaudio.js b/server/lib/iptv-tsaudio.js
+--- a/server/lib/iptv-tsaudio.js
++++ b/server/lib/iptv-tsaudio.js
+@@ -292,12 +292,19 @@
+ 
+ // The tracks a PMT lists, and the one wanted among them.
+ TsAudio.prototype.learn = function (tracks, subs) {
+-  var want = this.want, chosen = -1, i;
+-  for (i = 0; want.pid && i < tracks.length; i++) if (tracks[i].pid === want.pid) chosen = tracks[i].pid;
++  var want = this.want, chosen = -1, reused = -1, i;
++  // A channel can give the saved PID to a different language. Follow the
++  // original language only when the two labels disagree and it is still here.
++  for (i = 0; want.pid && i < tracks.length; i++) {
++    if (tracks[i].pid !== want.pid) continue;
++    if (want.lang && want.lang !== 'und' && tracks[i].lang && tracks[i].lang !== 'und' && tracks[i].lang !== want.lang) reused = want.pid;
++    else chosen = want.pid;
++  }
+   if (chosen < 0 && want.lang) {
+     for (i = 0; i < tracks.length && chosen < 0; i++) if (tracks[i].lang === want.lang && !tracks[i].ad) chosen = tracks[i].pid;
+     for (i = 0; i < tracks.length && chosen < 0; i++) if (tracks[i].lang === want.lang) chosen = tracks[i].pid;
+   }
++  if (chosen < 0) chosen = reused;
+   subs = subs || [];
+   var changed = chosen !== this.chosen || JSON.stringify(tracks) !== JSON.stringify(this.tracks) || JSON.stringify(subs) !== JSON.stringify(this.subs);
+   this.chosen = chosen;
+diff --git a/test/test-iptv-tsaudio.js b/test/test-iptv-tsaudio.js
+--- a/test/test-iptv-tsaudio.js
++++ b/test/test-iptv-tsaudio.js
+@@ -132,6 +132,13 @@
+   assert.equal(byLang.out.toString('hex'), r.out.toString('hex'), 'cut every ' + cut + ' bytes');
+ });
+ 
++// On a later visit the channel has reused the saved PID for another language.
++var reused = run({ pid: POL, lang: 'org' }, input);
++assert.equal(reused.seen[0].chosen, ORG, 'follow the saved language when the old PID changes language');
++assert.deepEqual(listed(reused.out), [VIDEO, ORG, TELETEXT]);
++assert.equal(run({ pid: POL, lang: 'eng' }, input).seen[0].chosen, POL, 'keep the PID if the language is absent');
++assert.equal(run({ pid: POL, lang: 'und' }, input).seen[0].chosen, POL, 'undefined language keeps the PID');
++
+ // A language the channel lacks, or a PID it lacks: passes unchanged.
+ assert.equal(run({ lang: 'eng' }, input).out.toString('hex'), input.toString('hex'));
+ assert.equal(run({ pid: 0x999 }, input).out.toString('hex'), input.toString('hex'));
+@@ -144,6 +151,10 @@
+ 
+ // By language, the description for the visually impaired only when nothing else is in it.
+ var withAd = stream(pmtPacket(VIDEO, es(0x03, POL_AD, lang('pol', 3))));
++assert.equal(run({ pid: POL_AD, lang: 'pol' }, withAd).seen[0].chosen, POL_AD, 'keep the chosen description');
++assert.equal(run({ pid: ORG, lang: 'pol' }, withAd).seen[0].chosen, POL, 'language fallback prefers the main track');
++var unlabelled = stream(pmtPacket(VIDEO, es(0x03, POL_AD, lang('und', 0))));
++assert.equal(run({ pid: POL_AD, lang: 'pol' }, unlabelled).seen[0].chosen, POL_AD, 'do not guess from an unlabelled track');
+ r = run({ lang: 'pol' }, withAd);
+ assert.equal(r.seen[0].chosen, POL);
+ assert.ok(r.seen[0].tracks.some(function (t) { return t.pid === POL_AD && t.ad; }), 'the description is marked');
+diff --git a/docs/development/testing.md b/docs/development/testing.md
+--- a/docs/development/testing.md
++++ b/docs/development/testing.md
+@@ -910,7 +910,11 @@
+ tracks. Nothing chosen, or a choice the channel lacks, the stream passes byte for
+ byte. Chosen by PID or language (a description for the visually impaired only
+ when nothing else is in it), the PMT lists that track alone with a correct CRC and
+-the others' packets are dropped, though not a PCR riding on one. A PAT of several
++the others' packets are dropped, though not a PCR riding on one. When the saved
++PID now carries a different language and the original one is still available,
++that language follows its new PID. Missing or undefined language information
++leaves the chosen PID in place, as does an explicit description track in the
++same language. A PAT of several
+ programs is read for the channel's own, a PMT over two packets is gathered and
+ sent on with its continuity counter counting on by one, and the output is the
+ same however the stream is cut. A teletext descriptor's subtitle pages are read,
+diff --git a/docs/dashboard/iptv.md b/docs/dashboard/iptv.md
+--- a/docs/dashboard/iptv.md
++++ b/docs/dashboard/iptv.md
+@@ -178,6 +178,7 @@
+     * **Green / Blue:** **Green** lists the stream's sound tracks and **Blue** its subtitles, with Off first, numbered and the one playing marked as in the channel list: **Up** and **Down** move to another and **OK** takes it, **Right** or **Back** closes it as it is. The lists of Green, Blue and Yellow open in the channel list's place, under the channel's name; with the channel list open, they take its place, and **Left** goes back to the channels. They are there where the stream has them: HLS channels, whose alternative sound and WebVTT subtitles the TV's own player lists, and MPEG-TS channels, from a playlist, an Xtream login, an HDHomeRun or a satellite tuner, whose tracks the TV reads from the stream: with another sound track, the channel opens again in a second or two. An MPEG-TS channel's subtitles are teletext (page 777 on Polish channels), with a TXT badge, or pictures (DVB subtitles, as on UK Freeview through an HDHomeRun), with a DVB badge, and show in the full-screen player, in step with the picture. The sound chosen on a channel is kept for that channel, and its language is taken again on the next channel that has it. Subtitles stay on, in the language chosen, on every channel that has them, until they are switched off. The band says when a channel has more than its own sound. A channel recorded for **Pause** plays its first sound track, without a list.
+     * **Back or Home:** With the band or the channel list open, **Back** closes it first. With neither open, Back or Home returns to Glasshouse Home. If [Live preview](home.md#live-preview) is enabled, the channel continues playing in the preview, silently unless **Preview sound** is on.
+ * **A lineup changed while watching:** Channels added, removed or reordered from the dashboard reach the open player when the next channel is played, or within a minute. The channel on screen plays on; one removed from the lineup is left out once another channel is chosen.
++* **Saved sound tracks:** If an MPEG-TS channel reuses a saved track number for a different language and the original language is still listed, Glasshouse follows the original language. A missing language label leaves the saved number in use.
+ * **Playback:** An MPEG-TS channel plays in Glasshouse Home's own player, which reads the stream through the Glasshouse server on the TV. When the provider closes the stream or sends nothing for 15 seconds, the server asks for it again and joins it up, so the picture plays on from what is buffered. A picture that freezes with video still buffered is stepped on after a second and a half and reopened after four seconds, and when the stream itself falls behind, the picture pauses before the buffer runs out and waits until a few seconds are buffered, rather than stuttering. A channel starts once a couple of seconds are buffered, and one that keeps running dry waits for more each time; Home remembers that for the channel, and how often the provider's channels run dry, so the next time it starts with what it needed. A stream that stops arriving, or arrives slower than it plays, is opened again, with the last picture held on screen meanwhile. Where the provider offers a channel as both HLS and MPEG-TS, one that keeps dropping or freezing switches to the other and starts that way next time. With **Start Xtream channels as MPEG-TS** on, an MPEG-TS channel is only reconnected. A channel that has played keeps being retried for 20 minutes, and a network outage is waited out. A stretch missing from the stream is jumped over as soon as the picture reaches it. When a channel has both AAC and Dolby (AC-3 or E-AC-3) sound, Home's player plays the AAC track. A channel the provider refuses on opening is tried again before Home gives up on it. HLS channels, paused live TV, satellite tuner channels, a channel whose video is neither H.264 nor HEVC, and one Home's player fails to decode twice in a row play in the TV's own player.
+ * **Preview in the tile:** With **Preview in the tile** enabled under Live preview settings, channels play directly inside their Home tile. Pressing **OK** smoothly expands the video to full screen, and pressing **Back** returns it to the tile without opening a new stream.
+ 
