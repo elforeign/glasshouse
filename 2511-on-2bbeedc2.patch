@@ -1,0 +1,631 @@
+diff --git a/docs/TV-CHANGES.md b/docs/TV-CHANGES.md
+index de542c2c..99771c03 100644
+--- a/docs/TV-CHANGES.md
++++ b/docs/TV-CHANGES.md
+@@ -107,7 +107,7 @@ not inject keys into other apps.
+ | Panel care's screen saver hold | Where LG's panel care service (eplmanager) refuses an idle screen saver, the app in front is handed to it without the hold (`setEplAppInfo`, `supportScreenSaverPolicy` on, a 1-minute delay) and the screen saver asked for again, unless something is playing: the TV's media state reads playing, or it reads idle and non-preview app video is on the main screen. Also before **Start screen saver**. `/var/run/tvweb-idlesaver` records the app before changing its policy | screenmanager's setting is sent back when the screen saver closes or is still refused, retrying failed restores. An app that still refuses it is not lifted again for 30 minutes, until another app is in front, or until the TV leaves On. A server restart recovers the record and restores once the screen saver is closed; the next change of app or a restart of the TV resets the policy too |
+ | Boot hook that holds switched-off services down, in the background so the hooks after it are not held up | `/var/lib/webosbrew/init.d/20-tvweb-services`, only once a service is switched off, and written again at each server start | Switching the services back on, or uninstalling |
+ | Home-screen tile | The Homebrew Channel app, or with `deploy.sh` a developer app | Removing the app |
+-| Add-ons | Each one a developer app, `com.tvweb.addon.<id>`, installed from the catalog on the Apps tab's **Add-ons**; what was installed and its settings are in `/var/lib/tvweb/addons/<id>` | **Remove** under **Your add-ons**, `tvwebctl remove-addons`, or uninstalling Glasshouse |
++| Add-ons | Each one a developer app, `com.tvweb.addon.<id>`, installed from the catalog on the Apps tab under **Add-ons**. With the `sourceChanges` permission, Glasshouse asks webOS to preload the app with the selected app ID and HDMI port when the source changes. What was installed and its settings are in `/var/lib/tvweb/addons/<id>` | **Remove** under **Your add-ons**, `tvwebctl remove-addons`, or uninstalling Glasshouse |
+ | Transparency | The bars and Glasshouse Settings share the existing `inputBarTransparent` preference in `home.json`. | Switch off **Transparency** on the Appearance tab. |
+ | Glasshouse Bar app | A web app with no tile, `com.tvweb.homebar`, installed when **Glasshouse Bar** is chosen under **Choose your launcher**, opened as an overlay window over the picture by the Home key, which the remote key filter points at it, and kept loaded in the background (`preload: full`) while chosen and the TV is on. Chosen in `/var/lib/tvweb/homebar.json` | Choosing another launcher, which gives the Home key back and removes the app, switching off the input bar's experimental switch where it is experimental, or uninstalling |
+ | Back to previous app or input | With the option enabled, Glasshouse remembers one previous app or input ID in memory. The Input bar reads it over the TV’s loopback connection. | Switch it off under **Inputs** to forget the previous destination. Restarting Glasshouse also clears it. |
+diff --git a/docs/dashboard/addons.md b/docs/dashboard/addons.md
+index 48c5a0a0..4de74b3e 100644
+--- a/docs/dashboard/addons.md
++++ b/docs/dashboard/addons.md
+@@ -19,6 +19,11 @@ ways, on webOS 4 to 10 ([Remote keys](remote.md#available-actions)). Its setting
+ they are changed; **Reset to defaults** puts them all back. An add-on that is
+ open when its settings change reads them the next time it is opened.
+ 
++An add-on can ask to run in the background when you change apps or inputs.
++Agree only if you want it to know which app or input you select. For
++example, a volume preset add-on could adjust the sound when you switch
++from live TV to HDMI 2. Remove the add-on to stop sharing changes.
++
+ An add-on that can **receive messages from Home Assistant** says so before it is
+ installed. It sees only what your own automations send it
+ ([Send a message to an add-on](../HOME-ASSISTANT.md#11-send-a-message-to-an-add-on)).
+diff --git a/docs/development/WRITING-ADDONS.md b/docs/development/WRITING-ADDONS.md
+index 8fe7535d..34be5a40 100644
+--- a/docs/development/WRITING-ADDONS.md
++++ b/docs/development/WRITING-ADDONS.md
+@@ -52,7 +52,7 @@ that it runs on webOS 4.
+ ```
+ 
+ - `api` (required): the add-on API level the add-on was written for. This
+-  Glasshouse serves level 3, which has everything in levels 1 and 2. Use the
++  Glasshouse serves level 4, which includes levels 1 to 3. Use the
+   lowest level that has what the add-on uses. An add-on for a newer level is not offered to a
+   Glasshouse too old for it.
+ - `settings`: options the owner sets on the dashboard. They are written as a
+@@ -89,6 +89,7 @@ another app reads nothing. The route is told which add-on is asking with
+ | `screen` | [Scopes](#scopes) of what is on the screen, as counts | Read what is on the screen |
+ | `screenImage` | False colour and gamut zebra, a value for each pixel of a 160x90 capture | See a low-resolution picture of the screen |
+ | `messages` | [Messages](#messages-from-home-assistant) the owner's Home Assistant sends the add-on. Level 3 | Receive messages from Home Assistant |
++| `sourceChanges` | [Changes of app or input](#changes-of-app-or-input) as launch parameters. Level 4 | Run in the background and see which app or input is selected |
+ 
+ The owner sees an add-on's permissions on its card in the catalog and on the
+ Add-ons tab, and is asked to agree when installing it. An update that adds
+@@ -120,7 +121,7 @@ Glasshouse's port is 8080 unless the owner changed it on the Server tab.
+ ## The API
+ 
+ An add-on can use the routes and control actions below, which are add-on API
+-level 3. Level 2 had all of them but `GET /api/addons/messages`, and level 1
++levels 3 and 4. Level 2 had all of them but `GET /api/addons/messages`, and level 1
+ had neither that nor `GET /api/signal` and `GET /api/addons/scopes`. They will be kept as they are for as long as
+ Glasshouse serves their level; anything else Glasshouse answers can change in
+ any release. Requests from
+@@ -221,6 +222,37 @@ The capture is of the picture after the TV's own processing, in 8 bits, so
+ readings are approximate, above all for HDR: read the shape. A capture takes
+ about 200 ms, so a few scopes a second is the most to ask for.
+ 
++### Changes of app or input
++
++A volume preset add-on can react when the viewer switches from an HDMI
++input to an app. Ask for this in `addon.json`:
++
++```json
++{ "api": 4, "permissions": ["sourceChanges"] }
++```
++
++Once the owner agrees, Glasshouse asks webOS to preload the add-on in
++the background with these launch parameters for HDMI 2:
++
++```json
++{ "sourceChange": { "appId": "com.webos.app.hdmi2", "hdmi": 2 } }
++```
++
++For an app, `appId` is its webOS ID and `hdmi` is `null`. HDMI numbers
++identify TV ports. Devices behind the same receiver share a port.
++
++Read the parameters on load and on `webOSRelaunch`. Finish promptly and
++close a page opened solely for the event. Leave an existing visible page
++open. Check the current source with `GET /api/stats` before applying a
++preset in case the source changed while the page loaded.
++
++Glasshouse waits half a second for the selection to settle. It skips
++initial and reconnect snapshots, other add-ons and changes while the
++screen is off or showing a screen saver. Controls must be enabled.
++Delivery depends on webOS honouring `preload: 'full'` and passing the
++parameters to the page. A refused request is not retried in front.
++Test both a fresh launch and an already loaded page on each target model.
++
+ ### Messages from Home Assistant
+ 
+ An add-on with the `messages` permission can be sent messages by an
+diff --git a/docs/development/addon-api.json b/docs/development/addon-api.json
+index 128cf551..d7f63a67 100644
+--- a/docs/development/addon-api.json
++++ b/docs/development/addon-api.json
+@@ -1,6 +1,6 @@
+ {
+-  "level": 3,
+-  "about": "The routes and control actions add-on API level 3 promises (level 2 is the same without /api/addons/messages, and level 1 also without /api/signal and /api/addons/scopes) (docs/development/WRITING-ADDONS.md). test/test-addon-api.js fails if one goes from the server or the page; removing or changing one means a new level.",
++  "level": 4,
++  "about": "The routes and control actions add-on API level 4 promises (level 3 has the same routes without source change notifications, level 2 is the same without /api/addons/messages, and level 1 also without /api/signal and /api/addons/scopes) (docs/development/WRITING-ADDONS.md). test/test-addon-api.js fails if one goes from the server or the page; removing or changing one means a new level.",
+   "routes": [
+     { "method": "GET", "path": "/api/stats" },
+     { "method": "GET", "path": "/api/sysinfo" },
+diff --git a/docs/development/testing.md b/docs/development/testing.md
+index 98659c44..9489ed70 100644
+--- a/docs/development/testing.md
++++ b/docs/development/testing.md
+@@ -308,6 +308,8 @@ Panel vitals (tiles) never shows one reading on two tiles, whichever sensors the
+ 
+ `test-saver-manifests.js` reads screen saver folders, checks that brightness keeps the Bright and Dim levels at 100% and 65% with a layer between and below, the order and ids, a folder with something wrong listed with the reason, staging, the stats and audio addresses (with tokens kept to built-ins), translated names, migrating retired built-ins like Music highway, and what one added on the TV does past the screen. An installed homebrew app's screen saver is listed from its app, by either file name, with the same checks, an app without one is left out, only its QML is staged, and one whose app has gone counts as LG's.
+ 
++`test-addon-events.js` feeds app and power changes to the state subscriptions and checks that only a settled selection reaches add-ons. It covers reconnects, standby, disabled controls and avoiding loops. `test-addons.js` checks the permission prompt, background launch parameters, revocation and removal with a simulated application manager.
++
+ `test-catalog.js` checks fetching and caching the community catalog, SHA-256 verification and mismatch rejection, installing and updating screen savers and No Signal screens (`user-<id>`, including single-folder ZIP stripping and QML checks), installing custom launchers under `community-*` IDs, installing unlisted GitHub/archive links gated by sideloading, rejecting and flagging `revoked` entries, and removing installed add-ons cleanly. It checks that extra catalogs and direct downloads cannot claim official launcher IDs.
+ 
+ `test-homeassistant.js` checks `/api/homeassistant`, the one answer a screen saver gets for all the values it declares: that it takes the token every other read takes, that it reads each declared entity once and answers with only those, under the saver's own short names and with no calendar, that the staged QML is handed the single address with the token and no placeholder is left, that a saver which declares nothing is served nothing without asking Home Assistant again, and that an API switched off is reported as unconfigured rather than retried.
+diff --git a/server/assets/i18n/ar.json b/server/assets/i18n/ar.json
+index 626c5a60..9756568a 100644
+--- a/server/assets/i18n/ar.json
++++ b/server/assets/i18n/ar.json
+@@ -5196,6 +5196,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "أشرطة أنيقة وتحكم بالخصوصية وشاشات توقف مخصصة وIPTV وHome Assistant لتلفازك."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "ما يعرضه التلفاز أثناء الاستماع إلى محطة راديو. يتحرك ببطء على خلفية سوداء لحماية شاشات OLED مع عرض الأغنية الحالية عند توفرها؛ وتبقي الشاشة السوداء العرض مظلماً."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "قيد التشغيل (الساعة والراديو)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "العمل في الخلفية ومعرفة التطبيق أو المدخل المحدد"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "استقبال الرسائل من Home Assistant"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "أدخل الرمز أيضًا عند تغيير عنوان Home Assistant."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "افتح لوحة التحكم على هاتف أو كمبيوتر للقيام بذلك."},
+diff --git a/server/assets/i18n/cs.json b/server/assets/i18n/cs.json
+index f5a4c70b..755155d3 100644
+--- a/server/assets/i18n/cs.json
++++ b/server/assets/i18n/cs.json
+@@ -5298,6 +5298,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Čisté překryvné lišty, ochrana soukromí, vlastní spořiče, IPTV a Home Assistant pro vaši televizi."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Co televize zobrazuje při poslechu rádia. Pomalu se posouvá po čistě černé obrazovce pro ochranu OLED panelu, včetně názvu skladby, pokud jej stanice posílá; Černá obrazovka nechá displej zhasnutý."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Právě hraje (hodiny a rádio)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Spouštět se na pozadí a zjistit, která aplikace nebo který vstup je vybraný"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Přijímat zprávy z Home Assistant"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Při změně adresy Home Assistant zadejte také token."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "K tomu otevřete ovládací panel v telefonu nebo počítači."},
+diff --git a/server/assets/i18n/de.json b/server/assets/i18n/de.json
+index 7e3cc7e8..93e98a40 100644
+--- a/server/assets/i18n/de.json
++++ b/server/assets/i18n/de.json
+@@ -2016,6 +2016,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Aufgeräumte Overlays, Datenschutz, eigene Bildschirmschoner, IPTV und Home Assistant für Ihren Fernseher."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Was der Fernseher beim Radiohören anzeigt. Wandert über echtes Schwarz zum Schutz von OLED-Panels, mit Live-Titelinfos sofern der Sender sie liefert; Schwarzer Bildschirm hält das Display dunkel."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Aktuelle Wiedergabe (Uhr und Radio)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Im Hintergrund laufen und erkennen, welche App oder welcher Eingang ausgewählt ist"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Nachrichten von Home Assistant empfangen"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Geben Sie auch das Token ein, wenn Sie die Adresse von Home Assistant ändern."},
+  "game.counter": {"text": "Bildrate auf dem Bildschirm", "from": "Frame rate on screen"},
+diff --git a/server/assets/i18n/es.json b/server/assets/i18n/es.json
+index 58b90182..6cf7eb45 100644
+--- a/server/assets/i18n/es.json
++++ b/server/assets/i18n/es.json
+@@ -5196,6 +5196,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Paneles limpios, control de privacidad, salvapantallas personalizados, IPTV y Home Assistant para tu televisor."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Qué muestra el televisor al escuchar una emisora de radio. Se desplaza sobre negro puro para proteger paneles OLED, con información en vivo de la canción cuando la emisora la envía; Pantalla negra mantiene la pantalla oscura."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "En reproducción (reloj y radio)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Ejecutarse en segundo plano y ver qué aplicación o entrada está seleccionada"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Recibir mensajes de Home Assistant"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Introduce también el token al cambiar la dirección de Home Assistant."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Abre el panel en un teléfono o un ordenador para hacer esto."},
+diff --git a/server/assets/i18n/fi.json b/server/assets/i18n/fi.json
+index 12a1c979..b50693c2 100644
+--- a/server/assets/i18n/fi.json
++++ b/server/assets/i18n/fi.json
+@@ -5325,6 +5325,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Selkeät peitepalkit, yksityisyysasetukset, omat näytönsäästäjät, IPTV ja Home Assistant televisioosi."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Mitä televisio näyttää radiota kuunneltaessa. Liikkuu aidolla mustalla OLED-paneelin suojaamiseksi ja näyttää kappaletiedot aseman lähettäessä ne; Musta ruutu pitää näytön pimeänä."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Nyt soi (kello ja radio)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Toimia taustalla ja nähdä, mikä sovellus tai tulo on valittu"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Vastaanottaa viestejä Home Assistantilta"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Anna myös tunnus, kun vaihdat Home Assistantin osoitteen."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Avaa hallintapaneeli puhelimella tai tietokoneella tehdäksesi tämän."},
+diff --git a/server/assets/i18n/fr.json b/server/assets/i18n/fr.json
+index 6d06c797..44351920 100644
+--- a/server/assets/i18n/fr.json
++++ b/server/assets/i18n/fr.json
+@@ -5196,6 +5196,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Barres épurées, confidentialité, économiseurs personnalisés, IPTV et Home Assistant pour votre téléviseur."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Ce que le téléviseur affiche pendant l’écoute d’une station de radio. Se déplace sur noir pur pour protéger les écrans OLED, avec le titre en cours lorsque la station l’envoie ; Écran noir garde l’écran éteint."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Lecture en cours (horloge et radio)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Fonctionner en arrière-plan et voir quelle application ou entrée est sélectionnée"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Recevoir des messages de Home Assistant"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Saisissez aussi le jeton lorsque vous modifiez l'adresse de Home Assistant."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Ouvrez le tableau de bord sur un téléphone ou un ordinateur pour faire cela."},
+diff --git a/server/assets/i18n/hu.json b/server/assets/i18n/hu.json
+index a4200bc6..f2b1d712 100644
+--- a/server/assets/i18n/hu.json
++++ b/server/assets/i18n/hu.json
+@@ -5349,6 +5349,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Letisztult sávok, adatvédelem, egyedi képernyővédők, IPTV és Home Assistant a tévédhez."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Mit jelenít meg a tévé rádióhallgatás közben. Valódi fekete háttéren lassan mozog az OLED-panel védelméért, élő dalinformációval, ha az adó küldi; a Fekete képernyő sötéten tartja a kijelzőt."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Most játszott (óra és rádió)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Futás a háttérben és a kiválasztott alkalmazás vagy bemenet megtekintése"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Üzenetek fogadása a Home Assistanttól"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "A Home Assistant címének módosításakor add meg a tokent is."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Ehhez nyisd meg az irányítópultot telefonon vagy számítógépen."},
+diff --git a/server/assets/i18n/it.json b/server/assets/i18n/it.json
+index 651e90b0..b38dbebf 100644
+--- a/server/assets/i18n/it.json
++++ b/server/assets/i18n/it.json
+@@ -5210,6 +5210,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Overlay puliti, controlli privacy, salvaschermo personalizzati, IPTV e Home Assistant per la tua TV."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Cosa mostra la TV durante l’ascolto di una stazione radio. Si sposta su nero puro per proteggere i pannelli OLED, con il brano in onda quando la stazione lo invia; Schermo nero mantiene il display spento."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "In riproduzione (orologio e radio)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Eseguire in background e vedere quale app o ingresso è selezionato"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Ricevere messaggi da Home Assistant"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Inserisci anche il token quando cambi l'indirizzo di Home Assistant."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Per farlo, apri la dashboard su un telefono o un computer."},
+diff --git a/server/assets/i18n/lt.json b/server/assets/i18n/lt.json
+index eac7c232..b62727b3 100644
+--- a/server/assets/i18n/lt.json
++++ b/server/assets/i18n/lt.json
+@@ -5346,6 +5346,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Tvarkingos perdangos, privatumo valdymas, tinkintos ekrano užsklandos, IPTV ir Home Assistant jūsų televizoriui."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Ką televizorius rodo klausantis radijo stoties. Lėtai juda grynai juodame fone OLED ekranui apsaugoti, rodant kūrinio pavadinimą, jei stotis jį siunčia; Juodas ekranas palieka ekraną tamsų."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Dabar groja (laikrodis ir radijas)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Veikti fone ir matyti, kuri programa ar įvestis pasirinkta"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Gauti pranešimus iš „Home Assistant“"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Keisdami „Home Assistant“ adresą įveskite ir prieigos raktą."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Norėdami tai padaryti, atidarykite valdymo skydelį telefone arba kompiuteryje."},
+diff --git a/server/assets/i18n/nl.json b/server/assets/i18n/nl.json
+index 30291415..9db864be 100644
+--- a/server/assets/i18n/nl.json
++++ b/server/assets/i18n/nl.json
+@@ -5357,6 +5357,7 @@
+   "tv.update.slow": {"text": "Opnieuw opstarten duurt langer dan verwacht", "from": "Restart is taking longer than expected"},
+   "tv.update.whatsNew.more.hint": {"text": "De releaseopmerkingen staan op GitHub bij de releases van Glasshouse.", "from": "Their notes are on GitHub, under Glasshouse’s releases."},
+   "tv.viewOnly": {"text": "Alleen bekijken", "from": "View only"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Op de achtergrond werken en zien welke app of ingang is geselecteerd"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Berichten van Home Assistant ontvangen"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Voer ook het token in als je het adres van Home Assistant wijzigt."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Open het dashboard op een telefoon of computer om dit te doen."},
+diff --git a/server/assets/i18n/pl.json b/server/assets/i18n/pl.json
+index 444a7c05..47ad5b80 100644
+--- a/server/assets/i18n/pl.json
++++ b/server/assets/i18n/pl.json
+@@ -5348,6 +5348,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Przejrzyste nakładki, kontrola prywatności, własne wygaszacze, IPTV i Home Assistant dla Twojego telewizora."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Co telewizor wyświetla podczas słuchania radia. Powoli przesuwa się po czystej czerni dla ochrony matryc OLED, z informacją o utworze, gdy stacja ją wysyła; Czarny ekran utrzymuje wygaszony obraz."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Teraz odtwarzane (zegar i radio)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Działać w tle i sprawdzać, którą aplikację lub które wejście wybrano"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Odbieranie wiadomości z Home Assistant"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Zmieniając adres Home Assistant, podaj też token."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Aby to zrobić, otwórz panel na telefonie lub komputerze."},
+diff --git a/server/assets/i18n/pt-br.json b/server/assets/i18n/pt-br.json
+index 0d1a4d2e..394f6a6d 100644
+--- a/server/assets/i18n/pt-br.json
++++ b/server/assets/i18n/pt-br.json
+@@ -5196,6 +5196,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Barras limpas, controles de privacidade, protetores de tela personalizados, IPTV e Home Assistant para sua TV."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "O que a TV mostra ao ouvir uma estação de rádio. Move-se sobre preto puro para proteger painéis OLED, com informações da música ao vivo quando a estação envia; Tela preta mantém a tela escura."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Tocando agora (relógio e rádio)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Executar em segundo plano e ver qual aplicativo ou entrada está selecionado"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Receber mensagens do Home Assistant"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Informe também o token ao mudar o endereço do Home Assistant."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Abra o painel em um celular ou computador para fazer isso."},
+diff --git a/server/assets/i18n/pt.json b/server/assets/i18n/pt.json
+index aec31a4c..b3fd2162 100644
+--- a/server/assets/i18n/pt.json
++++ b/server/assets/i18n/pt.json
+@@ -5196,6 +5196,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Barras limpas, controlos de privacidade, protetores de ecrã personalizados, IPTV e Home Assistant para a sua TV."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "O que a TV mostra ao ouvir uma estação de rádio. Desloca-se sobre preto puro para proteger painéis OLED, com informação da música em direto quando a estação a envia; Ecrã preto mantém o ecrã escuro."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Em reprodução (relógio e rádio)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Executar em segundo plano e ver qual a aplicação ou entrada selecionada"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Receber mensagens do Home Assistant"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Introduza também o token ao alterar o endereço do Home Assistant."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Abra o painel num telemóvel ou computador para fazer isto."},
+diff --git a/server/assets/i18n/ru.json b/server/assets/i18n/ru.json
+index 5491d3cd..f51d0d50 100644
+--- a/server/assets/i18n/ru.json
++++ b/server/assets/i18n/ru.json
+@@ -5328,6 +5328,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Удобные панели, приватность, свои заставки, IPTV и Home Assistant для вашего телевизора."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Что показывает телевизор при прослушивании радио. Плавно перемещается по чисто чёрному фону для защиты OLED-экрана, с названием трека, если станция его передаёт; Чёрный экран оставляет дисплей тёмным."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Сейчас играет (часы и радио)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Работать в фоновом режиме и видеть выбранное приложение или вход"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Получать сообщения от Home Assistant"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "При смене адреса Home Assistant введите и токен."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Для этого откройте панель на телефоне или компьютере."},
+diff --git a/server/assets/i18n/sr.json b/server/assets/i18n/sr.json
+index 9572c3af..12ff1fbb 100644
+--- a/server/assets/i18n/sr.json
++++ b/server/assets/i18n/sr.json
+@@ -21288,6 +21288,7 @@
+     "from": "Now playing (clock and radio)",
+     "text": "Sada svira (sat i radio)"
+   },
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Radi u pozadini i vidi koja aplikacija ili ulaz je izabran"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Prima poruke iz Home Assistant-a"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Unesite i token kada menjate adresu za Home Assistant."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Otvorite kontrolnu tablu na telefonu ili računaru da biste ovo uradili."},
+diff --git a/server/assets/i18n/sv.json b/server/assets/i18n/sv.json
+index 5fc82a05..de7486ed 100644
+--- a/server/assets/i18n/sv.json
++++ b/server/assets/i18n/sv.json
+@@ -5359,6 +5359,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Rena överlägg, integritetskontroller, egna skärmsläckare, IPTV och Home Assistant för din TV."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Vad TV:n visar medan du lyssnar på radio. Rör sig över äkta svart för att skydda OLED-paneler, med låtinformation när stationen skickar den; Svart skärm håller skärmen mörk."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Spelas nu (klocka och radio)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Köras i bakgrunden och se vilken app eller ingång som är vald"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Ta emot meddelanden från Home Assistant"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Ange även token när du ändrar adressen till Home Assistant."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Öppna kontrollpanelen på en mobil eller dator för att göra detta."},
+diff --git a/server/assets/i18n/tr.json b/server/assets/i18n/tr.json
+index c1a1ff49..1c7bb7a6 100644
+--- a/server/assets/i18n/tr.json
++++ b/server/assets/i18n/tr.json
+@@ -5298,6 +5298,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "TV’niz için sade katmanlar, gizlilik kontrolleri, özel ekran koruyucular, IPTV ve Home Assistant."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Radyo istasyonu dinlerken TV’nin ne göstereceği. OLED panelleri korumak için tam siyah üzerinde yavaşça kayar ve istasyon gönderiyorsa çalan parçayı gösterir; Siyah ekran görüntüyü karanlık tutar."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Şimdi çalıyor (saat ve radyo)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Arka planda çalışıp hangi uygulamanın veya girişin seçildiğini görme"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Home Assistant'tan mesaj alma"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Home Assistant adresini değiştirirken belirteci de girin."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Bunu yapmak için paneli bir telefonda veya bilgisayarda açın."},
+diff --git a/server/assets/i18n/vi.json b/server/assets/i18n/vi.json
+index af589723..865cfc6f 100644
+--- a/server/assets/i18n/vi.json
++++ b/server/assets/i18n/vi.json
+@@ -5190,6 +5190,7 @@
+  "setup.welcome.modern": {"from": "Clean overlays, privacy controls, custom screen savers, IPTV and Home Assistant for your TV.", "text": "Thanh nổi gọn gàng, kiểm soát quyền riêng tư, trình bảo vệ màn hình tùy chỉnh, IPTV và Home Assistant cho TV của bạn."},
+  "home.tv.radioScreenDesc": {"from": "What the TV shows while listening to a radio station. Drifts across true black to protect OLED panels, with live track info where the station sends it; Black screen keeps the display dark.", "text": "Nội dung TV hiển thị khi nghe đài phát thanh. Di chuyển chậm trên nền đen thuần để bảo vệ màn hình OLED, kèm tên bài hát khi đài có phát; Màn hình đen giữ màn hình tối."},
+  "home.tv.radioScreenNowPlaying": {"from": "Now playing (clock and radio)", "text": "Đang phát (đồng hồ và radio)"},
++ "addons.perm.sourceChanges": {"from": "Run in the background and see which app or input is selected", "text": "Chạy trong nền và xem ứng dụng hoặc đầu vào nào đang được chọn"},
+  "addons.perm.messages": {"from": "Receive messages from Home Assistant", "text": "Nhận tin nhắn từ Home Assistant"},
+  "srv.ha.tokenForNewAddress": {"from": "Enter the token too when you change the Home Assistant address.", "text": "Hãy nhập cả token khi bạn đổi địa chỉ Home Assistant."},
+  "srv.ha.notOnTv": {"from": "Open the dashboard on a phone or computer to do this.", "text": "Hãy mở bảng điều khiển trên điện thoại hoặc máy tính để làm việc này."},
+diff --git a/server/assets/ui/community.js b/server/assets/ui/community.js
+index 2c92ad5e..c9bb818f 100644
+--- a/server/assets/ui/community.js
++++ b/server/assets/ui/community.js
+@@ -215,6 +215,7 @@ function renderCommunity(kind) {
+ function addonPermissionText(p) {
+   if (p === 'screen') return t('addons.perm.screen', 'Read what is on the screen');
+   if (p === 'screenImage') return t('addons.perm.screenImage', 'See a low-resolution picture of the screen');
++  if (p === 'sourceChanges') return t('addons.perm.sourceChanges', 'Run in the background and see which app or input is selected');
+   if (p === 'messages') return t('addons.perm.messages', 'Receive messages from Home Assistant');
+   return p;
+ }
+diff --git a/server/deploy.sh b/server/deploy.sh
+index 89b5ced7..119ed210 100755
+--- a/server/deploy.sh
++++ b/server/deploy.sh
+@@ -128,7 +128,7 @@ assets/screensavers/vitals-tiles/saver.json assets/screensavers/vortex/main.qml
+ assets/screensavers/vortex/saver.json \
+ assets/ui/screenshots.js lib/screenshots.js \
+ lib/mqtt.js lib/ha.js lib/updater.js lib/updateask.js lib/inputbanner.js lib/fetch.js lib/repo.js lib/catalog.js lib/installer.js lib/privacy.js lib/devtools.js lib/oled.js lib/screensavers.js lib/qmlcheck.js lib/haentity.js lib/havoice.js lib/voicecard.js lib/framecounter.js lib/saverpoweroff.js lib/idlepoweroff.js lib/mutedim.js lib/idlesaver.js lib/nosignal.js lib/typing.js lib/pointer.js lib/telemetry.js \
+-lib/apps.js lib/pushedapps.js lib/btstandby.js lib/home-early.js lib/ca-roots.pem lib/samrescan.js lib/children.js lib/audiolevels.js lib/beattrack.js lib/luna.js lib/palmbus.js lib/piccap.js lib/huesync.js lib/sonos.js lib/sonosvolume.js lib/state.js lib/mqtt-state.js lib/mqtt-bridge.js lib/reconnect-status.js lib/notifications.js lib/screentime.js lib/services.js lib/preload.js lib/appdns.js lib/local-connectivity.js lib/apphosts.js lib/doh.js lib/quickaccess.js lib/remotekeys.js lib/remotedetect.js lib/remotes.js lib/remotes.json assets/remotes/generic.png lib/guidepatch.js lib/homescreen.js lib/homescreen-webos9.js lib/homescreen-webos10.js lib/say.js lib/controls.js lib/routes.js lib/routes-home.js lib/routes-media.js lib/routes-ha.js lib/routes-apps.js lib/routes-system.js lib/lgsettings.js lib/saved-pictures.js lib/picture-times.js lib/game.js lib/topics.js lib/timers.js lib/util.js lib/names.js lib/browsers.js lib/prometheus.js lib/remotebuttons.js lib/remotebuttons.py lib/homerelay.js lib/logs.js lib/syslog.js lib/ntp.js lib/power.js lib/resettime.js lib/history.js lib/perfhistory.js lib/storagescan.js lib/hdmilink.js lib/sysinfo.js lib/screencolour.js lib/signal.js lib/scopes.js lib/art.js lib/dlna.js lib/sshkeys.js lib/remotebattery.js lib/backup.js lib/backup-parts.js lib/iconserver.js lib/lutslots.js lib/home.js lib/weather.js lib/home-picture.js lib/home-launcher.js lib/settingfields.js lib/addons.js lib/home-takeover.js lib/homeinput.js lib/bootwake.js lib/home-wallpapers.js lib/home-recent.js lib/clock.js lib/inputbar.js lib/inputapps.js lib/ask.js lib/hacamera.js lib/news.js lib/levelbar.js lib/cecvolume.js lib/speakerbar.js lib/volumeoverlay.js lib/homebar.js lib/habar.js lib/settingsbar.js lib/barspinner.js lib/overlay-retire.js lib/recommended.js lib/running.js lib/barpress.js lib/compat.js lib/app-switcher.js lib/home-recent-apps.js lib/home-recommended.js lib/home-search.js lib/home-search-jellyfin.js lib/audio.js lib/soundbar.js lib/btaudio.js lib/iptv.js lib/iptv-lineup.js lib/iptv-tuner.js lib/iptv-memory.js lib/iptv-worker.js lib/iptv-parse.js lib/iptv-timeshift.js lib/iptv-timeshift-worker.js lib/iptv-splice.js lib/iptv-tsaudio.js lib/iptv-teletext.js lib/iptv-reminders.js lib/iptv-radiosound.js lib/iptv-icy.js lib/iptv-recordings.js lib/iptv-record-worker.js"
++lib/apps.js lib/pushedapps.js lib/btstandby.js lib/home-early.js lib/ca-roots.pem lib/samrescan.js lib/children.js lib/audiolevels.js lib/beattrack.js lib/luna.js lib/palmbus.js lib/piccap.js lib/huesync.js lib/sonos.js lib/sonosvolume.js lib/state.js lib/mqtt-state.js lib/mqtt-bridge.js lib/reconnect-status.js lib/notifications.js lib/screentime.js lib/services.js lib/preload.js lib/appdns.js lib/local-connectivity.js lib/apphosts.js lib/doh.js lib/quickaccess.js lib/remotekeys.js lib/remotedetect.js lib/remotes.js lib/remotes.json assets/remotes/generic.png lib/guidepatch.js lib/homescreen.js lib/homescreen-webos9.js lib/homescreen-webos10.js lib/say.js lib/controls.js lib/routes.js lib/routes-home.js lib/routes-media.js lib/routes-ha.js lib/routes-apps.js lib/routes-system.js lib/lgsettings.js lib/saved-pictures.js lib/picture-times.js lib/game.js lib/topics.js lib/timers.js lib/util.js lib/names.js lib/browsers.js lib/prometheus.js lib/remotebuttons.js lib/remotebuttons.py lib/homerelay.js lib/logs.js lib/syslog.js lib/ntp.js lib/power.js lib/resettime.js lib/history.js lib/perfhistory.js lib/storagescan.js lib/hdmilink.js lib/sysinfo.js lib/screencolour.js lib/signal.js lib/scopes.js lib/art.js lib/dlna.js lib/sshkeys.js lib/remotebattery.js lib/backup.js lib/backup-parts.js lib/iconserver.js lib/lutslots.js lib/home.js lib/weather.js lib/home-picture.js lib/home-launcher.js lib/settingfields.js lib/addons.js lib/addon-events.js lib/home-takeover.js lib/homeinput.js lib/bootwake.js lib/home-wallpapers.js lib/home-recent.js lib/clock.js lib/inputbar.js lib/inputapps.js lib/ask.js lib/hacamera.js lib/news.js lib/levelbar.js lib/cecvolume.js lib/speakerbar.js lib/volumeoverlay.js lib/homebar.js lib/habar.js lib/settingsbar.js lib/barspinner.js lib/overlay-retire.js lib/recommended.js lib/running.js lib/barpress.js lib/compat.js lib/app-switcher.js lib/home-recent-apps.js lib/home-recommended.js lib/home-search.js lib/home-search-jellyfin.js lib/audio.js lib/soundbar.js lib/btaudio.js lib/iptv.js lib/iptv-lineup.js lib/iptv-tuner.js lib/iptv-memory.js lib/iptv-worker.js lib/iptv-parse.js lib/iptv-timeshift.js lib/iptv-timeshift-worker.js lib/iptv-splice.js lib/iptv-tsaudio.js lib/iptv-teletext.js lib/iptv-reminders.js lib/iptv-radiosound.js lib/iptv-icy.js lib/iptv-recordings.js lib/iptv-record-worker.js"
+ 
+ for t in tar base64 fold; do
+   command -v "$t" >/dev/null 2>&1 && continue
+diff --git a/server/lib/addon-events.js b/server/lib/addon-events.js
+new file mode 100644
+index 00000000..60e0e2f5
+--- /dev/null
++++ b/server/lib/addon-events.js
+@@ -0,0 +1,55 @@
++/*
++ * An add-on with sourceChanges can apply a preset when the viewer switches
++ * apps or inputs. Use the two subscriptions Glasshouse already keeps open.
++ * No polling, stored viewing history or fallback to a foreground launch.
++ */
++'use strict';
++
++function watch(opts) {
++  var groups = opts.liveState.groups;
++  var delay = typeof opts.delay === 'number' ? opts.delay : 500;
++  var timer = null;
++  var active = false;
++  var current = '';
++  var settled = '';
++
++  function cancel() {
++    clearTimeout(timer);
++    timer = null;
++  }
++
++  function changed(event) {
++    if (event.key !== 'app_id') return;
++    var id = event.value;
++    if (!event.snapshot && current === id) return;
++    current = id;
++    cancel();
++    // A subscription's first reply, including after a reconnect, describes
++    // the existing picture. Opening another add-on must not start a chain.
++    if (event.snapshot || !active) {
++      settled = id;
++      return;
++    }
++    if (typeof id !== 'string' || !/^[a-zA-Z0-9._-]{1,128}$/.test(id) ||
++        id.indexOf(opts.addons.APP_PREFIX) === 0 || id === settled) return;
++    timer = setTimeout(deliver, delay);
++  }
++
++  function deliver() {
++    timer = null;
++    if (!active || !opts.config.allowControl || !opts.liveState.isLive('power') ||
++        !opts.liveState.isLive('application')) return;
++    settled = current;
++    var port = /^com\.webos\.app\.hdmi([1-4])$/.exec(current);
++    opts.addons.sourceChanged(current, port ? Number(port[1]) : null);
++  }
++
++  groups.power.onState(function (event) {
++    if (event.key !== 'state') return;
++    active = /^(active|on)$/i.test(event.value);
++    if (!active || event.snapshot) cancel();
++  });
++  groups.application.onState(changed);
++}
++
++module.exports = { watch: watch };
+diff --git a/server/lib/addons.js b/server/lib/addons.js
+index 6427d95d..714ee823 100644
+--- a/server/lib/addons.js
++++ b/server/lib/addons.js
+@@ -27,7 +27,7 @@ var settingfields = require('./settingfields');
+ var power = require('./power');
+ 
+ // The add-on API this Glasshouse serves (docs/development/addon-api.json).
+-var API_LEVEL = 3;
++var API_LEVEL = 4;
+ var APP_PREFIX = 'com.tvweb.addon.';
+ var ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+ var ACTION_RE = /^[a-z][a-z0-9-]{0,31}$/;
+@@ -41,9 +41,10 @@ var MAX_ACTIONS = 10;
+  *   screen        counts of what is on the screen (scopes)
+  *   screenImage   a value for each pixel of a small capture (false colour,
+  *                 zebra), which outlines what is on the screen
++ *   sourceChanges  run in the background on a change of app or input
+  *   messages      what Home Assistant sends this add-on, and no other's
+  */
+-var PERMISSIONS = ['screen', 'screenImage', 'messages'];
++var PERMISSIONS = ['screen', 'screenImage', 'messages', 'sourceChanges'];
+ 
+ // Messages from Home Assistant (receive), by add-on and name. In memory only.
+ var MAX_MESSAGE = 16384;
+@@ -131,6 +132,9 @@ function parseManifest(text) {
+     }
+     for (var i = 0; i < raw.permissions.length; i++) {
+       var p = raw.permissions[i];
++      if (p === 'sourceChanges' && api < 4) {
++        return { error: msg('srv.addons.badManifest', 'The add-on\'s addon.json could not be read.') };
++      }
+       if (PERMISSIONS.indexOf(p) === -1) {
+         return { error: msg('srv.addons.newerApi', 'This add-on needs a newer version of Glasshouse.') };
+       }
+@@ -287,6 +291,20 @@ function remove(id, cb) {
+   });
+ }
+ 
++// Check the installed grant at delivery, including updates made with tvwebctl.
++// Only webOS runs the add-on. Its code never runs in the server.
++function sourceChanged(app, hdmi) {
++  if (busy || !lunaFn) return;
++  var installed = installedMap();
++  Object.keys(installed).forEach(function (id) {
++    var manifest = installed[id].manifest;
++    if (!manifest || !(manifest.api >= 4 && manifest.api <= API_LEVEL) || !Array.isArray(manifest.permissions) ||
++        manifest.permissions.indexOf('sourceChanges') === -1 || revokedFn(id)) return;
++    var params = { sourceChange: { appId: app, hdmi: hdmi } };
++    lunaFn('com.webos.applicationManager/launch', { id: appId(id), preload: 'full', params: params }, function () {});
++  });
++}
++
+ // What the dashboard and the add-on API show of one installed add-on.
+ function describe(id, m) {
+   var rev = revokedFn(id);
+@@ -508,6 +526,7 @@ module.exports = {
+   setSettings: setSettings,
+   open: open,
+   allowed: allowed,
++  sourceChanged: sourceChanged,
+   receive: receive,
+   readMessages: readMessages,
+   appId: appId,
+diff --git a/server/tvweb.js b/server/tvweb.js
+index d6cdb278..855d4983 100644
+--- a/server/tvweb.js
++++ b/server/tvweb.js
+@@ -2192,6 +2192,7 @@ if (!CLI_MODE) {
+     }
+   };
+   // Its own start, as the MQTT bridge starts every group only with a broker.
++  require('./lib/addon-events').watch({ liveState: liveState, config: CONFIG, addons: addons });
+   liveState.startGroup('power');
+   liveState.state.onChange(function (ev) {
+     if (ev.group === 'power' && ev.key === 'systemOn' && ev.value === true) setTimeout(refreshHomeTitles, 20000);
+diff --git a/test/test-addon-api.js b/test/test-addon-api.js
+index 17e1f4c0..a5b5a673 100644
+--- a/test/test-addon-api.js
++++ b/test/test-addon-api.js
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env node
+ /*
+- * test-addon-api.js - add-on API level 3 (docs/development/addon-api.json)
++ * test-addon-api.js - add-on API level 4 (docs/development/addon-api.json)
+  * stays served and documented: every route is still answered in routes.js,
+  * every control action still handled in controls.js, and both are listed in
+  * WRITING-ADDONS.md. A route or action that has to go needs a new level, and
+diff --git a/test/test-addon-events.js b/test/test-addon-events.js
+new file mode 100644
+index 00000000..ff78d81b
+--- /dev/null
++++ b/test/test-addon-events.js
+@@ -0,0 +1,67 @@
++'use strict';
++var assert = require('assert');
++var live = require('../server/lib/state').init({});
++var watch = require('../server/lib/addon-events').watch;
++var config = { allowControl: true };
++var received = [];
++var power = live.groups.power;
++var application = live.groups.application;
++var hdmi = 'com.webos.app.hdmi';
++
++// Feed the real subscription handlers without starting luna-send.
++[power, application].forEach(function (group) {
++  group.subscription.start = function () {};
++  group.start();
++});
++require('./fake-clock').install();
++watch({ liveState: live, config: config, delay: 10, addons: {
++  APP_PREFIX: 'com.tvweb.addon.',
++  sourceChanged: function (id, port) { received.push([id, port]); }
++} });
++
++function app(id) { application._message({ appId: id }); }
++function state(value) { power._message({ state: value }); }
++
++state('Active');
++app('first');
++app('first');
++setTimeout(function () {
++  assert.deepEqual(received, [], 'the first answer and repeats are silent');
++  app(hdmi + '1');
++  app(hdmi + '2');
++  app(hdmi + '2');
++}, 20);
++setTimeout(function () {
++  assert.deepEqual(received, [[hdmi + '2', 2]]);
++  app('com.tvweb.addon.other');
++  app(hdmi + '2');
++}, 40);
++setTimeout(function () {
++  assert.strictEqual(received.length, 1, 'returning from an add-on does not loop');
++  app('player');
++}, 60);
++setTimeout(function () {
++  assert.deepEqual(received.pop(), ['player', null]);
++  app('cancelled');
++  state('Active Standby');
++  app('asleep');
++  state('Active');
++  app('pending');
++  application.subscription.handlers.close(1, null);
++}, 80);
++setTimeout(function () {
++  app('replacement');
++  app('invalid?query');
++}, 100);
++setTimeout(function () {
++  app('blocked');
++  config.allowControl = false;
++}, 120);
++setTimeout(function () {
++  config.allowControl = true;
++  app('com.tvweb.addon.other');
++}, 140);
++setTimeout(function () {
++  assert.strictEqual(received.length, 1, 'no stale, disabled, invalid or add-on events');
++  console.log('test-addon-events.js passed');
++}, 160);
+diff --git a/test/test-addons.js b/test/test-addons.js
+index a44a281a..921699a2 100644
+--- a/test/test-addons.js
++++ b/test/test-addons.js
+@@ -530,6 +530,40 @@ test('addon.json permissions are read, and an unknown one needs a newer Glasshou
+   done();
+ });
+ 
++test('source changes only preload an approved, installed add-on', function (done) {
++  var ctx = setup();
++  assert.ok(addons.parseManifest('{"api":3,"permissions":["sourceChanges"]}').error);
++  var manifest = { api: 4, permissions: ['sourceChanges'] };
++  var pkg = makeAddon({ manifest: manifest });
++  function send() { addons.sourceChanged('com.webos.app.hdmi2', 2); }
++  ctx.install(pkg, 'weather', function (refused) {
++    assert.deepEqual(refused.permissions, ['sourceChanges']);
++    send();
++    assert.strictEqual(ctx.calls.length, 0);
++    ctx.install(pkg, 'weather', function (installed) {
++      assert.ok(installed.ok);
++      ctx.launchFails = true;
++      send();
++      assert.deepEqual(ctx.calls, [{
++        uri: 'com.webos.applicationManager/launch',
++        payload: { id: 'com.tvweb.addon.weather', preload: 'full',
++          params: { sourceChange: { appId: 'com.webos.app.hdmi2', hdmi: 2 } } }
++      }]);
++      ctx.revoked.weather = { reason: 'withdrawn' };
++      send();
++      assert.strictEqual(ctx.calls.length, 1);
++      delete ctx.revoked.weather;
++      addons.remove('weather', function (removed) {
++        assert.ok(removed.ok);
++        ctx.calls.length = 0;
++        send();
++        assert.strictEqual(ctx.calls.length, 0);
++        done();
++      });
++    }, metaWith(['sourceChanges']));
++  }, metaWith([]));
++});
++
+ test('an add-on with a permission is installed only once the owner agrees', function (done) {
+   var ctx = setup();
+   ctx.install(makeAddon({ manifest: withPerms(['screen']) }), 'weather', function (r1) {
